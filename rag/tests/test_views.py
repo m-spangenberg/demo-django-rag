@@ -1,10 +1,10 @@
 from unittest.mock import MagicMock, patch
 
-from django.conf import settings
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 
+from rag.forms import UploadDocumentForm
 from rag.models import ChatExchange, Document
 from rag.tasks import ingest_document_task
 
@@ -14,7 +14,9 @@ class HomeViewTests(TestCase):
         response = self.client.get(reverse("rag:home"))
 
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Ask Workspace")
+        self.assertContains(response, "<h2>Ask</h2>")
+        self.assertContains(response, "<h2>Answers</h2>")
+        self.assertContains(response, "<h2>Documents</h2>")
 
     def test_document_detail_renders(self):
         document = Document.objects.create(title="Demo PDF", source_file="documents/demo.pdf")
@@ -31,6 +33,12 @@ class HomeViewTests(TestCase):
         self.assertIn("chat_model", response.json())
 
     def test_chat_post_creates_exchange_with_citations(self):
+        Document.objects.create(
+            title="Doc One",
+            source_file="documents/doc-one.pdf",
+            status=Document.Status.READY,
+            pinecone_namespace="ns-one",
+        )
         match = MagicMock(
             metadata={
                 "document_id": 1,
@@ -42,9 +50,10 @@ class HomeViewTests(TestCase):
             score=0.947,
         )
 
-        with patch("rag.views.get_vector_store") as mock_vector_store, patch(
-            "rag.views.get_chat_client"
-        ) as mock_chat_client:
+        with (
+            patch("rag.views.get_vector_store") as mock_vector_store,
+            patch("rag.views.get_chat_client") as mock_chat_client,
+        ):
             mock_vector_store.return_value.query.return_value = [match]
             mock_vector_store.return_value.render_context.return_value = "context"
             mock_chat_client.return_value.answer.return_value = "Answer text"
@@ -81,9 +90,10 @@ class HomeViewTests(TestCase):
             pinecone_namespace="",
         )
 
-        with patch("rag.views.get_vector_store") as mock_vector_store, patch(
-            "rag.views.get_chat_client"
-        ) as mock_chat_client:
+        with (
+            patch("rag.views.get_vector_store") as mock_vector_store,
+            patch("rag.views.get_chat_client") as mock_chat_client,
+        ):
             mock_vector_store.return_value.query.return_value = []
             mock_vector_store.return_value.render_context.return_value = "context"
             mock_chat_client.return_value.answer.return_value = "Answer text"
@@ -93,8 +103,29 @@ class HomeViewTests(TestCase):
         self.assertEqual(response.status_code, 302)
         mock_vector_store.return_value.query.assert_called_once_with(
             question="What is this?",
-            namespaces=["ns-one", "ns-two", settings.PINECONE_NAMESPACE],
+            namespaces=["ns-one", "ns-two"],
         )
+
+    def test_chat_post_without_ready_documents_does_not_query(self):
+        Document.objects.create(
+            title="Pending PDF",
+            source_file="documents/pending.pdf",
+            status=Document.Status.PENDING,
+            pinecone_namespace="ns-pending",
+        )
+
+        with (
+            patch("rag.views.get_vector_store") as mock_vector_store,
+            patch("rag.views.get_chat_client"),
+        ):
+            response = self.client.post(
+                reverse("rag:chat"), {"question": "What is this?"}, follow=True
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "No indexed documents yet")
+        self.assertEqual(ChatExchange.objects.count(), 0)
+        mock_vector_store.return_value.query.assert_not_called()
 
     def test_document_detail_post_reindex_queues_task(self):
         document = Document.objects.create(title="Demo PDF", source_file="documents/demo.pdf")
@@ -173,7 +204,25 @@ class HomeViewTests(TestCase):
         mock_task.delay.assert_not_called()
         self.assertContains(response, "already processing")
 
-    def test_document_detail_post_delete_removes_document_and_queues_cleanup(self):
+    def test_document_detail_post_delete_requires_confirmation(self):
+        document = Document.objects.create(
+            title="Demo PDF",
+            source_file=SimpleUploadedFile("demo.pdf", b"%PDF-1.4\n"),
+            pinecone_namespace="documents",
+        )
+
+        with patch("rag.views.delete_document_vectors_task") as mock_delete_task:
+            response = self.client.post(
+                reverse("rag:document-detail", kwargs={"pk": document.pk}),
+                {"action": "delete"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Yes, delete it")
+        self.assertTrue(Document.objects.filter(pk=document.pk).exists())
+        mock_delete_task.delay.assert_not_called()
+
+    def test_document_detail_post_confirmed_delete_removes_document_and_queues_cleanup(self):
         document = Document.objects.create(
             title="Demo PDF",
             source_file=SimpleUploadedFile("demo.pdf", b"%PDF-1.4\n"),
@@ -192,7 +241,7 @@ class HomeViewTests(TestCase):
         with patch("rag.views.delete_document_vectors_task") as mock_delete_task:
             response = self.client.post(
                 reverse("rag:document-detail", kwargs={"pk": document.pk}),
-                {"action": "delete"},
+                {"action": "delete", "confirm_delete": "1"},
             )
 
         self.assertEqual(response.status_code, 302)
@@ -220,3 +269,50 @@ class HomeViewTests(TestCase):
 
         self.assertEqual(result, {"document_id": document_id, "status": "missing"})
 
+    def test_ingest_without_extractable_text_preserves_existing_chunks(self):
+        document = Document.objects.create(
+            title="Demo PDF",
+            source_file="documents/demo.pdf",
+            status=Document.Status.READY,
+            chunk_count=1,
+            pinecone_namespace="documents",
+        )
+        document.chunks.create(
+            chunk_index=0,
+            page_number=1,
+            vector_id=f"doc-{document.id}-chunk-0",
+            text_preview="old chunk",
+            metadata={},
+        )
+
+        with (
+            patch("rag.tasks.extract_pdf_pages", return_value=[]),
+            patch("rag.tasks.get_embedding_client") as mock_embedding_client,
+        ):
+            result = ingest_document_task.run(document.id)
+
+        self.assertEqual(result["status"], "failed")
+        document.refresh_from_db()
+        self.assertEqual(document.status, Document.Status.FAILED)
+        self.assertEqual(document.chunks.count(), 1)
+        mock_embedding_client.assert_not_called()
+
+
+class UploadDocumentFormTests(SimpleTestCase):
+    def test_rejects_non_pdf_header(self):
+        form = UploadDocumentForm(
+            data={"title": "Fake"},
+            files={"pdf": SimpleUploadedFile("fake.pdf", b"not a pdf at all")},
+        )
+
+        self.assertFalse(form.is_valid())
+        self.assertIn("not a valid PDF", str(form.errors["pdf"]))
+
+    def test_defaults_title_from_filename(self):
+        form = UploadDocumentForm(
+            data={},
+            files={"pdf": SimpleUploadedFile("my-notes.pdf", b"%PDF-1.4\n")},
+        )
+
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(form.cleaned_data["title"], "my-notes")

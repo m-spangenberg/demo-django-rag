@@ -38,28 +38,9 @@ services:
       timeout: 5s
       retries: 5
 
-  ollama:
-    image: ollama/ollama:latest
-    env_file:
-      - .env
-    ports:
-      - "11434:11434"
-    volumes:
-      - ollama_data:/root/.ollama
-      - ./docker/ollama-init.sh:/usr/local/bin/ollama-init.sh:ro
-    entrypoint: ["/bin/sh", "/usr/local/bin/ollama-init.sh"]
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "ollama show ${OLLAMA_CHAT_MODEL:-llama3.2:3b} >/dev/null 2>&1 && ollama show ${OLLAMA_EMBED_MODEL:-nomic-embed-text} >/dev/null 2>&1",
-        ]
-      interval: 30s
-      timeout: 10s
-      retries: 20
-      start_period: ${OLLAMA_STARTUP_DELAY:-800}s
-
   web:
+    extra_hosts:
+      - "ml.erongo.internal:192.168.1.210"
     image: ghcr.io/astral-sh/uv:python3.12-bookworm
     working_dir: /app
     volumes:
@@ -79,10 +60,12 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      ollama:
-        condition: service_healthy
+      pinecone:
+        condition: service_started
 
   worker:
+    extra_hosts:
+      - "ml.erongo.internal:192.168.1.210"
     image: ghcr.io/astral-sh/uv:python3.12-bookworm
     working_dir: /app
     volumes:
@@ -99,12 +82,11 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      ollama:
-        condition: service_healthy
+      pinecone:
+        condition: service_started
 
 volumes:
   postgres_data:
-  ollama_data:
   uv_cache:
   web_venv:
   worker_venv:

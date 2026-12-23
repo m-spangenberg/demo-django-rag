@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, TypedDict, cast
+from typing import Any, TypedDict
 
 from django.conf import settings
 from pinecone import Pinecone, ServerlessSpec
 
-from .embeddings import get_embedding_client, get_embedding_dimension
+from .embeddings import get_embedding_client
 
 
 @dataclass(slots=True)
@@ -27,26 +27,18 @@ class PineconeVectorStore:
     def __init__(self):
         if not settings.PINECONE_API_KEY and not settings.PINECONE_URL:
             raise RuntimeError("PINECONE_API_KEY is not configured.")
-        client_kwargs = {"api_key": settings.PINECONE_API_KEY or "pclocal"}
+        client_kwargs: dict[str, str] = {"api_key": settings.PINECONE_API_KEY or "pclocal"}
         if settings.PINECONE_URL:
             client_kwargs["host"] = settings.PINECONE_URL
         self.client = Pinecone(**client_kwargs)
         self.index_name = settings.PINECONE_INDEX
-        self.dimension = get_embedding_dimension()
-        listed_indexes = self.client.list_indexes()
-        if hasattr(listed_indexes, "names"):
-            existing_indexes = set(listed_indexes.names())
-        else:
-            existing_indexes = {
-                item["name"] if isinstance(item, dict) else item.name for item in listed_indexes
-            }
-        if self.index_name not in existing_indexes:
+        self.dimension = settings.PINECONE_DIMENSION
+        if self.index_name not in set(self.client.list_indexes().names()):
             self._create_index()
         else:
             self._ensure_index_dimension()
-        index_host = settings.PINECONE_INDEX_HOST or ""
-        if index_host:
-            self.index = self.client.Index(host=index_host)
+        if settings.PINECONE_INDEX_HOST:
+            self.index = self.client.Index(host=settings.PINECONE_INDEX_HOST)
         else:
             self.index = self.client.Index(self.index_name)
 
@@ -59,7 +51,7 @@ class PineconeVectorStore:
         )
 
     def _ensure_index_dimension(self) -> None:
-        current_dimension = self._get_index_dimension()
+        current_dimension = self.client.describe_index(name=self.index_name).dimension
         if current_dimension is None or current_dimension == self.dimension:
             return
         if self._uses_local_pinecone():
@@ -68,23 +60,10 @@ class PineconeVectorStore:
             return
         raise RuntimeError(
             f"Pinecone index '{self.index_name}' has dimension {current_dimension}, "
-            f"but embedding model '{settings.OLLAMA_EMBED_MODEL if settings.EMBEDDING_BACKEND == 'ollama' else settings.EMBEDDING_MODEL}' "
-            f"produces {self.dimension}. Update PINECONE_DIMENSION and recreate the index."
+            f"but PINECONE_DIMENSION is {self.dimension} "
+            f"(embedding model '{settings.LLM_EMBED_MODEL}'). "
+            "Update PINECONE_DIMENSION and recreate the index."
         )
-
-    def _get_index_dimension(self) -> int | None:
-        description = self.client.describe_index(name=self.index_name)
-        if isinstance(description, dict):
-            dimension = description.get("dimension")
-            return int(dimension) if dimension is not None else None
-        if hasattr(description, "dimension"):
-            dimension = getattr(description, "dimension")
-            return int(dimension) if dimension is not None else None
-        if hasattr(description, "to_dict"):
-            payload = description.to_dict()
-            dimension = payload.get("dimension")
-            return int(dimension) if dimension is not None else None
-        return None
 
     def _uses_local_pinecone(self) -> bool:
         targets = " ".join(
@@ -95,7 +74,7 @@ class PineconeVectorStore:
         return any(marker in targets for marker in ("pinecone.local", "localhost", "127.0.0.1"))
 
     def upsert(self, *, records: list[VectorRecord], namespace: str) -> None:
-        self.index.upsert(vectors=cast(Any, records), namespace=namespace)
+        self.index.upsert(vectors=records, namespace=namespace)
 
     def delete_document_vectors(
         self,
@@ -107,35 +86,33 @@ class PineconeVectorStore:
             return
         self.index.delete(ids=vector_ids, namespace=namespace)
 
+    @staticmethod
     def _select_diverse_matches(
-        self,
-        *,
         matches: list[RetrievalMatch],
         limit: int,
     ) -> list[RetrievalMatch]:
         if len(matches) <= limit:
             return matches
-
         selected: list[RetrievalMatch] = []
-        per_document_counts: dict[object, int] = {}
+        selected_ids: set[str] = set()
+        per_document: dict[object, int] = {}
         max_per_document = 1
-
         while len(selected) < limit:
-            added_in_round = False
+            added = False
             for match in matches:
-                if match in selected:
-                    continue
-                document_id = match.metadata.get("document_id") or match.id
-                if per_document_counts.get(document_id, 0) >= max_per_document:
-                    continue
-                selected.append(match)
-                per_document_counts[document_id] = per_document_counts.get(document_id, 0) + 1
-                added_in_round = True
                 if len(selected) == limit:
                     break
-            if not added_in_round:
+                if match.id in selected_ids:
+                    continue
+                document_id = match.metadata.get("document_id") or match.id
+                if per_document.get(document_id, 0) >= max_per_document:
+                    continue
+                selected.append(match)
+                selected_ids.add(match.id)
+                per_document[document_id] = per_document.get(document_id, 0) + 1
+                added = True
+            if not added:
                 max_per_document += 1
-
         return selected
 
     def query(
@@ -148,31 +125,24 @@ class PineconeVectorStore:
         embedding = get_embedding_client().embed_query(question)
         resolved_top_k = top_k or settings.RAG_TOP_K
         candidate_top_k = max(resolved_top_k * 4, resolved_top_k)
-        query_namespaces = namespaces or [settings.PINECONE_NAMESPACE]
-
         all_matches: list[RetrievalMatch] = []
-        for namespace in dict.fromkeys(query_namespaces):
+        for namespace in dict.fromkeys(namespaces or [settings.PINECONE_NAMESPACE]):
             response = self.index.query(
                 vector=embedding,
                 top_k=candidate_top_k,
                 include_metadata=True,
                 namespace=namespace,
             )
-            if isinstance(response, dict):
-                matches = cast(dict[str, Any], response).get("matches", [])
-            else:
-                matches = getattr(response, "matches", [])
             all_matches.extend(
                 RetrievalMatch(
-                    id=cast(str, match["id"]),
-                    score=float(match["score"]),
-                    metadata=cast(dict[str, Any], match.get("metadata", {})),
+                    id=match.id,
+                    score=float(match.score),
+                    metadata=dict(match.metadata or {}),
                 )
-                for match in matches
+                for match in response.matches
             )
-
         all_matches.sort(key=lambda match: match.score, reverse=True)
-        return self._select_diverse_matches(matches=all_matches, limit=resolved_top_k)
+        return self._select_diverse_matches(all_matches, resolved_top_k)
 
     def render_context(self, matches: list[RetrievalMatch]) -> str:
         parts: list[str] = []

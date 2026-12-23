@@ -102,6 +102,9 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
 
+DATA_UPLOAD_MAX_MEMORY_SIZE = 20 * 1024 * 1024
+FILE_UPLOAD_MAX_MEMORY_SIZE = 20 * 1024 * 1024
+
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 CELERY_BROKER_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
@@ -109,20 +112,16 @@ CELERY_RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND", CELERY_BROKER_URL)
 CELERY_TASK_TIME_LIMIT = 20 * 60
 CELERY_TASK_SOFT_TIME_LIMIT = 18 * 60
 
-EMBEDDING_BACKEND = os.getenv("EMBEDDING_BACKEND", "ollama")
-EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-OLLAMA_CHAT_MODEL = os.getenv("OLLAMA_CHAT_MODEL", "llama3.2:3b")
-OLLAMA_EMBED_MODEL = os.getenv("OLLAMA_EMBED_MODEL", "nomic-embed-text")
+LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://ml.erongo.internal:8080")
+LLM_CHAT_MODEL = os.getenv("LLM_CHAT_MODEL", "FrogNano-4B-2609-Q5_K_M")
+LLM_EMBED_MODEL = os.getenv("LLM_EMBED_MODEL", "embeddinggemma-2")
 
 PINECONE_API_KEY = os.getenv("PINECONE_API_KEY", "")
 PINECONE_URL = os.getenv("PINECONE_URL", "")
 PINECONE_INDEX_HOST = os.getenv("PINECONE_INDEX_HOST", "")
 PINECONE_INDEX = os.getenv("PINECONE_INDEX", "django-rag")
 PINECONE_NAMESPACE = os.getenv("PINECONE_NAMESPACE", "documents")
-PINECONE_DIMENSION = int(
-    os.getenv("PINECONE_DIMENSION", "768" if EMBEDDING_BACKEND == "ollama" else "384")
-)
+PINECONE_DIMENSION = int(os.getenv("PINECONE_DIMENSION", "768"))
 PINECONE_METRIC = os.getenv("PINECONE_METRIC", "cosine")
 
 RAG_CHUNK_SIZE = int(os.getenv("RAG_CHUNK_SIZE", "1000"))

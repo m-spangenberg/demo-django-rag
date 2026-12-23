@@ -1,83 +1,88 @@
 {% extends "rag/base.html" %}
 
-{% block shell_class %}detail-page-shell{% endblock %}
-
-{% block header_metrics %}
-{% endblock %}
-
-{% block header_controls %}
-{% endblock %}
+{% block title %}{{ document.title }} — Django RAG{% endblock %}
 
 {% block content %}
 <section class="page-header">
-    <div class="page-header-main">
-        <div class="page-header-title-row">
-            <div class="page-header-title-group">
-                <span class="page-header-kicker">Document Detail</span>
-                <h1>{{ document.title }}</h1>
-            </div>
-            <a class="toolbar-link" href="{% url 'rag:home' %}#document-workspace">Back to workspace</a>
+    <div class="page-header-title-row">
+        <div>
+            <span class="page-header-kicker">Document</span>
+            <h1>{{ document.title }}</h1>
         </div>
-        <div class="page-header-meta-row">
-            <div class="meta">
-                <span class="status-badge status-badge-{{ document.status }}">{{ document.get_status_display }}</span>
-                <span>{{ document.pinecone_namespace|default:"documents" }}</span>
-                <span>{{ document.chunk_count }} chunks</span>
-                <span>{{ document.page_count }} pages</span>
-                <span>Processed: {% if document.processed_at %}Yes{% else %}No{% endif %}</span>
-                <span>Uploaded {{ document.uploaded_at|date:"M j, Y · H:i" }}</span>
-            </div>
-            <div class="action-row">
-                <form method="post">
-                    {% csrf_token %}
-                    <input type="hidden" name="action" value="reindex">
-                    <button type="submit" {% if document.status == "processing" %}class="button-muted" disabled{% endif %}>
-                        {% if document.status == "processing" %}Re-index unavailable{% else %}Re-index document{% endif %}
-                    </button>
-                </form>
-                <form method="post">
-                    {% csrf_token %}
-                    <input type="hidden" name="action" value="delete">
-                    <button type="submit" class="button-danger">Delete document</button>
-                </form>
-            </div>
-        </div>
-        {% if document.error_message %}
-            <p class="danger">{{ document.error_message }}</p>
-        {% endif %}
+        <a class="toolbar-link" href="{% url 'rag:home' %}#document-workspace">Back to documents</a>
     </div>
+    <div class="page-header-meta-row">
+        <div class="meta">
+            <span class="status-badge status-badge-{{ document.status }}">{{ document.get_status_display }}</span>
+            <span>{{ document.pinecone_namespace|default:"documents" }}</span>
+            <span>{{ document.chunk_count }} chunks</span>
+            <span>{{ document.page_count }} pages</span>
+            <span>Uploaded {{ document.uploaded_at|date:"M j, Y · H:i" }}</span>
+        </div>
+        <div class="action-row">
+            <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="reindex">
+                <button type="submit" {% if document.status == "processing" %}class="button-muted" disabled{% endif %}>
+                    {% if document.status == "processing" %}Re-index unavailable{% else %}Re-index document{% endif %}
+                </button>
+            </form>
+            <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="delete">
+                <button type="submit" class="button-danger">Delete document</button>
+            </form>
+        </div>
+    </div>
+    {% if document.error_message %}
+        <p class="danger">{{ document.error_message }}</p>
+    {% endif %}
 </section>
 
-<section class="detail-layout">
-    <div class="main-workspace panel">
-        <div class="section-heading">
-            <div>
-                <h2>Indexed Chunks</h2>
-                <p class="section-copy">These passages are currently available to retrieval and grounding. Open this view when answers look thin, citations seem off, or a document needs to be re-run.</p>
-            </div>
+{% if confirm_delete %}
+    <div class="confirm-panel">
+        <p><strong>Delete “{{ document.title }}”?</strong> This removes the document, its chunks, and its vectors. This cannot be undone.</p>
+        <div class="action-row">
+            <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="delete">
+                <input type="hidden" name="confirm_delete" value="1">
+                <button type="submit" class="button-danger">Yes, delete it</button>
+            </form>
+            <a class="toolbar-link" href="{% url 'rag:document-detail' document.pk %}">Cancel</a>
         </div>
-        <div class="cards">
-            {% for chunk in chunks %}
-                <article class="chunk-card">
-                    <div class="chunk-row">
-                        <strong>Chunk {{ chunk.chunk_index }}</strong>
-                        <div class="meta">
-                            <span>Page {{ chunk.page_number }}</span>
-                            <span class="chunk-vector-id">{{ chunk.vector_id }}</span>
-                        </div>
+    </div>
+{% endif %}
+
+<section class="panel">
+    <div class="section-heading">
+        <h2>Indexed Chunks</h2>
+        <p class="section-copy">Passages available to retrieval for this document.</p>
+    </div>
+    <div class="cards">
+        {% for chunk in chunks %}
+            <article class="chunk-card">
+                <div class="chunk-row">
+                    <strong>Chunk {{ chunk.chunk_index }}</strong>
+                    <div class="meta">
+                        <span>Page {{ chunk.page_number }}</span>
+                        <span class="chunk-vector-id">{{ chunk.vector_id }}</span>
                     </div>
-                    <p class="chunk-text">{{ chunk.text_preview }}</p>
-                </article>
-            {% empty %}
-                <div class="empty-state">
-                    <p class="muted">No chunks are indexed yet. Wait for processing to complete or run a re-index if this document should already be available.</p>
                 </div>
-            {% endfor %}
-        </div>
+                <p class="chunk-text">{{ chunk.text_preview }}</p>
+            </article>
+        {% empty %}
+            <div class="empty-state">
+                <p class="muted">No chunks indexed yet. Wait for processing to complete or re-index this document.</p>
+            </div>
+        {% endfor %}
     </div>
-
+    {% if chunks.has_previous or chunks.has_next %}
+        <nav class="pagination" aria-label="Chunk pages">
+            {% if chunks.has_previous %}<a href="?chunk_page={{ chunks.previous_page_number }}">Previous</a>{% endif %}
+            <span class="current">Page {{ chunks.number }} of {{ chunks.paginator.num_pages }}</span>
+            {% if chunks.has_next %}<a href="?chunk_page={{ chunks.next_page_number }}">Next</a>{% endif %}
+        </nav>
+    {% endif %}
 </section>
-{% endblock %}
-
-{% block runtime_footer %}
 {% endblock %}

@@ -1,39 +1,27 @@
 {% extends "rag/base.html" %}
 
-{% block header_metrics %}
-{% endblock %}
-
-{% block header_controls %}
-<form method="post" enctype="multipart/form-data" class="nav-upload-form">
-    {% csrf_token %}
-    <div class="field-stack">
-        {{ upload_form.title.label_tag }}
-        {{ upload_form.title }}
-    </div>
-    <div class="field-stack">
-        {{ upload_form.pdf.label_tag }}
-        {{ upload_form.pdf }}
-    </div>
-    <button type="submit">Upload PDF</button>
-</form>
-{% endblock %}
-
 {% block content %}
-
 <section class="workspace-layout">
     <div class="main-workspace">
         <div class="panel composer">
             <div class="section-heading">
-                <div>
-                    <h2>Ask Workspace</h2>
-                    <p class="section-copy">Ask for summaries, comparisons, or exact details.</p>
-                </div>
+                <h2>Ask</h2>
+                <p class="section-copy">Ask a question about your indexed PDFs.</p>
             </div>
             <form method="post" action="{% url 'rag:chat' %}" class="composer-form">
                 {% csrf_token %}
-                {{ chat_form.question }}
+                {% if chat_form.non_field_errors %}
+                    <ul class="form-errors">{% for error in chat_form.non_field_errors %}<li>{{ error }}</li>{% endfor %}</ul>
+                {% endif %}
+                <div class="field-stack">
+                    {{ chat_form.question.label_tag }}
+                    {{ chat_form.question }}
+                    {% if chat_form.question.errors %}
+                        <ul class="form-errors">{% for error in chat_form.question.errors %}<li>{{ error }}</li>{% endfor %}</ul>
+                    {% endif %}
+                </div>
                 <div class="composer-foot">
-                    <p class="helper-text">Best results come from specific questions that mention entities, sections, dates, or topics.</p>
+                    <p class="helper-text">Specific questions work best.</p>
                     <button type="submit">Generate answer</button>
                 </div>
             </form>
@@ -41,11 +29,9 @@
 
         <div class="panel">
             <div class="section-heading">
-                <div>
-                    <h2>Answer Feed</h2>
-                    <p class="section-copy">Recent answers stay anchored to their source passages so you can verify what the model used and where it came from.</p>
-                </div>
-                {% if exchanges %}
+                <h2>Answers</h2>
+                <p class="section-copy">Recent answers and the passages they used.</p>
+                {% if exchange_count %}
                     <div class="section-heading-actions">
                         <form method="post">
                             {% csrf_token %}
@@ -57,23 +43,23 @@
             </div>
             <div class="message-list">
                 {% for exchange in exchanges %}
-                    <article class="answer-card {% if not exchange.answer %}answer-card-pending{% endif %}">
+                    <article class="answer-card">
                         <div class="answer-row">
                             <div class="answer-heading">
                                 <span class="status-pill">Question</span>
                                 <h3>{{ exchange.question }}</h3>
                             </div>
                             {% if exchange.sources %}
-                                <span class="status-badge">{{ exchange.sources|length }} citations</span>
+                                <span class="meta"><span>{{ exchange.sources|length }} citations</span></span>
                             {% endif %}
                         </div>
                         <p class="answer-body">{{ exchange.answer|default:"Pending answer" }}</p>
                         {% if exchange.sources %}
                             <div class="source-list">
                                 {% for source in exchange.sources %}
-                                    <div class="source-card {% if source.score >= 0.8 %}source-card-strong{% elif source.score >= 0.55 %}source-card-medium{% else %}source-card-soft{% endif %}">
+                                    <div class="source-card">
                                         <div class="source-card-top">
-                                            <div class="source-title-wrap">
+                                            <div>
                                                 <div class="source-title">{{ source.title }}</div>
                                                 <div class="meta source-meta">
                                                     <span>Page {{ source.page_number }}</span>
@@ -82,7 +68,7 @@
                                                     {% endif %}
                                                 </div>
                                             </div>
-                                            <span class="source-score {% if source.score >= 0.8 %}source-score-strong{% elif source.score >= 0.55 %}source-score-medium{% else %}source-score-soft{% endif %}">Score {{ source.score|floatformat:2 }}</span>
+                                            <span class="source-score">Score {{ source.score|floatformat:2 }}</span>
                                         </div>
                                         {% if source.snippet %}
                                             <p class="source-snippet">{{ source.snippet }}</p>
@@ -94,28 +80,54 @@
                     </article>
                 {% empty %}
                     <div class="empty-state">
-                        <p class="muted">No answers yet. Queue a document, wait for indexing to finish, then ask a focused question from the workspace above.</p>
+                        <p class="muted">No answers yet. Upload a PDF, wait for indexing, then ask a question.</p>
                     </div>
                 {% endfor %}
             </div>
+            {% if exchanges.has_previous or exchanges.has_next %}
+                <nav class="pagination" aria-label="Answers pages">
+                    {% if exchanges.has_previous %}<a href="?answer_page={{ exchanges.previous_page_number }}">Previous</a>{% endif %}
+                    <span class="current">Page {{ exchanges.number }} of {{ exchanges.paginator.num_pages }}</span>
+                    {% if exchanges.has_next %}<a href="?answer_page={{ exchanges.next_page_number }}">Next</a>{% endif %}
+                </nav>
+            {% endif %}
         </div>
     </div>
 
-    <aside class="sidebar stack">
+    <aside class="sidebar">
         <div class="panel" id="document-workspace">
             <div class="section-heading">
-                <div>
-                    <h2>Document Workspace</h2>
-                    <p class="section-copy">Processed documents are below.</p>
-                </div>
+                <h2>Documents</h2>
+                <p class="section-copy">Upload a PDF to index it.</p>
             </div>
+            <form method="post" enctype="multipart/form-data">
+                {% csrf_token %}
+                {% if upload_form.non_field_errors %}
+                    <ul class="form-errors">{% for error in upload_form.non_field_errors %}<li>{{ error }}</li>{% endfor %}</ul>
+                {% endif %}
+                <div class="field-stack">
+                    {{ upload_form.title.label_tag }}
+                    {{ upload_form.title }}
+                    {% if upload_form.title.errors %}
+                        <ul class="form-errors">{% for error in upload_form.title.errors %}<li>{{ error }}</li>{% endfor %}</ul>
+                    {% endif %}
+                </div>
+                <div class="field-stack">
+                    {{ upload_form.pdf.label_tag }}
+                    {{ upload_form.pdf }}
+                    {% if upload_form.pdf.errors %}
+                        <ul class="form-errors">{% for error in upload_form.pdf.errors %}<li>{{ error }}</li>{% endfor %}</ul>
+                    {% endif %}
+                    <p class="helper-text">{{ upload_form.pdf.help_text }} Maximum 20 MB.</p>
+                </div>
+                <button type="submit">Upload PDF</button>
+            </form>
+            <hr>
             <div class="list-stack">
                 {% for document in documents %}
-                    <div class="doc-list-item doc-status-{{ document.status }}">
+                    <div class="doc-list-item">
                         <div class="doc-row">
-                            <div class="doc-summary">
-                                <a class="doc-title" href="{% url 'rag:document-detail' document.pk %}">{{ document.title }}</a>
-                            </div>
+                            <a class="doc-title" href="{% url 'rag:document-detail' document.pk %}">{{ document.title }}</a>
                             <span class="status-badge status-badge-{{ document.status }}">{{ document.get_status_display }}</span>
                         </div>
                         <div class="meta">
@@ -126,23 +138,30 @@
                     </div>
                 {% empty %}
                     <div class="empty-state">
-                        <p class="muted">No documents uploaded yet. Start with a PDF above so the workspace has content to retrieve against.</p>
+                        <p class="muted">No documents uploaded yet.</p>
                     </div>
                 {% endfor %}
             </div>
+            {% if documents.has_previous or documents.has_next %}
+                <nav class="pagination" aria-label="Documents pages">
+                    {% if documents.has_previous %}<a href="?document_page={{ documents.previous_page_number }}">Previous</a>{% endif %}
+                    <span class="current">Page {{ documents.number }} of {{ documents.paginator.num_pages }}</span>
+                    {% if documents.has_next %}<a href="?document_page={{ documents.next_page_number }}">Next</a>{% endif %}
+                </nav>
+            {% endif %}
         </div>
     </aside>
 </section>
 {% endblock %}
 
 {% block runtime_footer %}
-<div class="footer-runtime">
-    <div class="runtime-items">
-        <span class="runtime-item">Indexed documents: {{ documents|length }}</span>
-        <span class="runtime-item">Recent answers: {{ exchanges|length }}</span>
+<div class="runtime-shell">
+    <div class="footer-runtime">
+        <span class="runtime-item">Documents: {{ document_count }}</span>
+        <span class="runtime-item">Answers: {{ exchange_count }}</span>
         <span class="runtime-item">Chat: {{ runtime_status.chat_model }}</span>
-        <span class="runtime-item">Embeddings: {{ runtime_status.embedding_backend }} / {{ runtime_status.embedding_model }}</span>
-        <span class="runtime-item">Ollama: {% if runtime_status.ollama_reachable %}Ready{% else %}Unavailable{% endif %}</span>
+        <span class="runtime-item">Embeddings: {{ runtime_status.embedding_model }}</span>
+        <span class="runtime-item">LLM: {% if runtime_status.llm_reachable %}Ready{% else %}Unavailable{% endif %}</span>
     </div>
 </div>
 {% endblock %}
